@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Overhang Check — core tests</title>
+<meta name="robots" content="noindex" />
+<style>
+  body { margin: 0; padding: 28px; background: #0b1220; color: #e6edf3; font: 15px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  h1 { font: 600 20px/1.3 Inter, system-ui, sans-serif; margin: 0 0 4px; }
+  p { color: #93a2b8; margin: 0 0 18px; font-family: Inter, system-ui, sans-serif; }
+  ol { padding-left: 22px; }
+  li { margin: 4px 0; }
+  .pass { color: #3fd6a8; }
+  .fail { color: #ff7b72; }
+  #summary { font-weight: 700; margin-top: 16px; }
+  #summary.fail { color: #ff7b72; }
+  #summary.pass { color: #3fd6a8; }
+</style>
+</head>
+<body>
+<h1>Overhang Check core — browser tests</h1>
+<p>The same C++ core that the app uses, loaded from overhang.wasm, plus the shipped samples.</p>
+<ol id="out"></ol>
+<div id="summary">running…</div>
+
+<script src="wasm.js"></script>
+<script>
+(function () {
+  'use strict';
+  const out = document.getElementById('out');
+  const summaryEl = document.getElementById('summary');
+  let passed = 0, failed = 0;
+
+  function check(ok, text) {
+    const li = document.createElement('li');
+    li.className = ok ? 'pass' : 'fail';
+    li.textContent = (ok ? 'PASS ' : 'FAIL ') + text;
+    out.appendChild(li);
+    if (ok) passed++; else failed++;
+  }
+
+  const FACES = [
+    [0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7],
+    [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5],
+    [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]
+  ];
+
+  function cube(size, degrees) {
+    const v = [
+      [0, 0, 0], [size, 0, 0], [size, size, 0], [0, size, 0],
+      [0, 0, size], [size, 0, size], [size, size, size], [0, size, size]
+    ];
+    const a = degrees * Math.PI / 180;
+    const ca = Math.cos(a), sa = Math.sin(a);
+    const turned = v.map(function (p) { return [p[0], p[1] * ca - p[2] * sa, p[1] * sa + p[2] * ca]; });
+    const low = Math.min.apply(null, turned.map(function (p) { return p[2]; }));
+    const moved = turned.map(function (p) { return [p[0], p[1], p[2] - low]; });
+    return FACES.map(function (f) { return [moved[f[0]], moved[f[1]], moved[f[2]]]; });
+  }
+
+  function binaryStl(tris) {
+    const buf = new ArrayBuffer(84 + tris.length * 50);
+    const dv = new DataView(buf);
+    dv.setUint32(80, tris.length, true);
+    let o = 84;
+    for (const t of tris) {
+      o += 12;
+      for (const v of t) {
+        dv.setFloat32(o, v[0], true);
+        dv.setFloat32(o + 4, v[1], true);
+        dv.setFloat32(o + 8, v[2], true);
+        o += 12;
+      }
+      o += 2;
+    }
+    return new Uint8Array(buf);
+  }
+
+  function asciiStl(tris) {
+    let s = 'solid test\n';
+    for (const t of tris) {
+      s += 'facet normal 0 0 0\nouter loop\n';
+      for (const v of t) s += 'vertex ' + v[0] + ' ' + v[1] + ' ' + v[2] + '\n';
+      s += 'endloop\nendfacet\n';
+    }
+    return new TextEncoder().encode(s + 'endsolid test\n');
+  }
+
+  function load(url) {
+    return fetch(url).then(function (r) {
+      if (!r.ok) throw new Error('cannot fetch ' + url);
+      return r.arrayBuffer();
+    }).then(function (b) { return new Uint8Array(b); });
+  }
+
+  function lowest(r) {
+    let best = 90;
+    for (let i = 0; i < r.angles.length; i++) if (r.areas[i] > 0 && r.angles[i] < best) best = r.angles[i];
+    return best;
+  }
+
+  OverhangCheckCore.load('overhang.wasm').then(function (core) {
+    function run(stl) {
+      core.load(stl);
+      return core.read();
+    }
+
+    const up = run(binaryStl(cube(20, 0)));
+    check(up.triangles === 12, 'cube has 12 triangles');
+    check(Math.abs(up.dims[0] - 20) < 0.01 && Math.abs(up.dims[2] - 20) < 0.01, 'cube is 20 mm wide');
+    check(Math.abs(up.area - 2400) < 1, 'cube surface is 2400 mm2, got ' + up.area.toFixed(1));
+    check(Math.abs(up.lowestZ) < 0.01, 'cube sits on z = 0');
+    check(Math.abs(lowest(up)) < 0.01, 'upright cube has a flat ceiling');
+    let walls = 0;
+    for (let i = 0; i < up.angles.length; i++) if (up.angles[i] > 89.9) walls++;
+    check(walls === 10, 'ten faces are walls or the top, got ' + walls);
+
+    const at30 = run(binaryStl(cube(20, 30)));
+    check(Math.abs(lowest(at30) - 30) < 0.1, '30 degree cube reads 30, got ' + lowest(at30).toFixed(1));
+
+    const at45 = run(binaryStl(cube(20, 45)));
+    check(Math.abs(lowest(at45) - 45) < 0.1, '45 degree cube reads 45, got ' + lowest(at45).toFixed(1));
+
+    const upside = run(binaryStl(cube(20, 180)));
+    check(Math.abs(lowest(upside)) < 0.1, 'an upside-down cube has a flat ceiling');
+
+    const ascii = run(asciiStl(cube(20, 0)));
+    check(ascii.triangles === 12, 'ASCII STL parses');
+
+    let rejected = false;
+    try { core.load(new Uint8Array(20)); } catch (e) { rejected = true; }
+    check(rejected, 'a short file is rejected with a message');
+
+    return load('samples/cube-30deg.stl').then(function (s) {
+      const sample = run(s);
+      check(Math.abs(lowest(sample) - 30) < 0.1, 'shipped 30 degree sample reads 30, got ' + lowest(sample).toFixed(1));
+    });
+  }).then(function () {
+    summaryEl.textContent = passed + ' passed, ' + failed + ' failed';
+    summaryEl.className = failed ? 'fail' : 'pass';
+    document.title = (failed ? 'FAILED' : 'ALL PASS') + ' — Overhang Check tests';
+  }).catch(function (err) {
+    check(false, 'core loads: ' + err.message);
+    summaryEl.textContent = passed + ' passed, ' + failed + ' failed';
+    summaryEl.className = 'fail';
+    document.title = 'FAILED — Overhang Check tests';
+  });
+})();
+</script>
+</body>
+</html>
